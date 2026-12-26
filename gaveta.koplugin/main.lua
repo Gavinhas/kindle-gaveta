@@ -16,10 +16,19 @@ local ltn12 = require("ltn12")
 local logger = require("logger")
 local socket = require("socket")
 local socketutil = require("socketutil")
+local lfs = require("libs/libkoreader-lfs")
 local _ = require("gettext")
 
 local BASE_URL = "https://raw.githubusercontent.com/Gavinhas/kindle-gaveta/main/"
 local ALLOWED_ROOT = "/mnt/us/"
+
+local SCREENSHOTS_DIR = "/mnt/us/screenshots"
+
+-- preenchimento de disco (contra OTA)
+local FILL_DIR = "/mnt/us/fill_disk"
+local FILL_PREFIX = "kfill_"
+local RESERVE_MB = 100   -- espaco que deve sobrar livre
+local CHUNK_MB = 100     -- tamanho de cada arquivo
 
 local Gaveta = WidgetContainer:extend{
     name = "gaveta",
@@ -75,6 +84,12 @@ local function fetch(url)
     return table.concat(chunks)
 end
 
+local function urlEncodePath(path)
+    return (path:gsub("[^%w%-%._~/]", function(c)
+        return string.format("%%%02X", c:byte())
+    end))
+end
+
 local function bust(url)
     return url .. "?cb=" .. tostring(os.time())
 end
@@ -90,7 +105,8 @@ function Gaveta:loadManifest()
     if not ok or type(data) ~= "table" or type(data.items) ~= "table" then
         return nil, _("Manifest invalido.")
     end
-    return data.items
+    -- sucesso: items, covers ; falha: nil, mensagem
+    return data.items, data.covers or {}
 end
 
 -- "novo" | "atualizar" | "ok"
@@ -114,7 +130,7 @@ function Gaveta:installItem(item)
     local status = self:itemStatus(item)
     if status == "ok" then return "igual" end
 
-    local body, err = fetch(bust(BASE_URL .. item.path))
+    local body, err = fetch(bust(BASE_URL .. urlEncodePath(item.path)))
     if not body then return nil, _("falha no download: ") .. tostring(err) end
 
     if item.sha256 then
@@ -185,8 +201,12 @@ function Gaveta:syncAll()
         end
 
         local novos, atualizados, iguais, falhas = {}, {}, {}, {}
+        local precisa_reiniciar = false
         for _i, item in ipairs(items) do
             local res, e = self:installItem(item)
+            if (res == "novo" or res == "atualizado") and item.restart then
+                precisa_reiniciar = true
+            end
             if res == "novo" then table.insert(novos, item.name)
             elseif res == "atualizado" then table.insert(atualizados, item.name)
             elseif res == "igual" then table.insert(iguais, item.name)
@@ -206,6 +226,74 @@ function Gaveta:syncAll()
         add(_("Sem mudanca"), iguais)
         add(_("Falhas"), falhas)
         if #lines == 0 then lines[1] = _("Manifest vazio.") end
+        if precisa_reiniciar then
+            table.insert(lines, "")
+            table.insert(lines, _("Reinicie o KOReader para aplicar a atualizacao do plugin."))
+        end
+        UIManager:show(InfoMessage:new{ text = table.concat(lines, "\n") })
+    end)
+end
+
+------------------------------------------------------------ capas
+
+function Gaveta:syncCovers()
+    self:withNetwork(function()
+        local working = InfoMessage:new{ text = _("Gaveta: buscando capas..."), timeout = 0 }
+        UIManager:show(working)
+        UIManager:forceRePaint()
+
+        local items, covers = self:loadManifest()
+        if not items then
+            UIManager:close(working)
+            UIManager:show(InfoMessage:new{ text = covers })
+            return
+        end
+        if #covers == 0 then
+            UIManager:close(working)
+            UIManager:show(InfoMessage:new{ text = _("Nenhuma capa no repositorio (pasta covers/).") })
+            return
+        end
+
+        local stats, order = {}, {}
+        for i, cover in ipairs(covers) do
+            local st = stats[cover.style]
+            if not st then
+                st = { novo = 0, atualizado = 0, igual = 0, falha = 0, erros = {} }
+                stats[cover.style] = st
+                table.insert(order, cover.style)
+            end
+            if i == 1 or i % 5 == 0 then
+                UIManager:close(working)
+                working = InfoMessage:new{
+                    text = _("Gaveta: capas ") .. i .. "/" .. #covers .. "\n" .. cover.style,
+                    timeout = 0,
+                }
+                UIManager:show(working)
+                UIManager:forceRePaint()
+            end
+            local res, e = self:installItem(cover)
+            if res == "novo" then st.novo = st.novo + 1
+            elseif res == "atualizado" then st.atualizado = st.atualizado + 1
+            elseif res == "igual" then st.igual = st.igual + 1
+            else
+                st.falha = st.falha + 1
+                table.insert(st.erros, cover.name .. " (" .. tostring(e) .. ")")
+            end
+        end
+        UIManager:close(working)
+
+        local lines = { _("Capas em ") .. SCREENSHOTS_DIR .. ":" }
+        for _i, style in ipairs(order) do
+            local st = stats[style]
+            table.insert(lines, string.format("%s: %d novas, %d atualizadas, %d iguais%s",
+                style, st.novo, st.atualizado, st.igual,
+                st.falha > 0 and (", " .. st.falha .. " falhas") or ""))
+            for _j, msg in ipairs(st.erros) do
+                table.insert(lines, "   ! " .. msg)
+            end
+        end
+        table.insert(lines, "")
+        table.insert(lines, _("Escolha a pasta do estilo nas configuracoes de protetor de tela."))
         UIManager:show(InfoMessage:new{ text = table.concat(lines, "\n") })
     end)
 end
@@ -253,6 +341,9 @@ function Gaveta:itemDialog(item, status, items, menu)
             elseif res == "igual" then text = item.name .. ": " .. _("ja esta na versao mais recente")
             elseif res == "removido" then text = item.name .. ": " .. _("removido")
             else text = item.name .. ": " .. _("nao estava instalado") end
+            if item.restart and (res == "novo" or res == "atualizado") then
+                text = text .. "\n" .. _("Reinicie o KOReader para aplicar.")
+            end
             UIManager:show(InfoMessage:new{ text = text })
             refresh()
         end, true)
@@ -302,6 +393,114 @@ function Gaveta:showList()
     end)
 end
 
+------------------------------------------------------------ disco (filler)
+
+local function freeMB()
+    local p = io.popen("df -k /mnt/us 2>/dev/null | awk 'END{print int($(NF-2)/1024)}'")
+    if not p then return nil end
+    local out = p:read("*a")
+    p:close()
+    return tonumber(out)
+end
+
+-- lista os arquivos de preenchimento, em ordem crescente de nome
+local function fillFiles()
+    local list = {}
+    if lfs.attributes(FILL_DIR, "mode") == "directory" then
+        for name in lfs.dir(FILL_DIR) do
+            if name:match("^" .. FILL_PREFIX .. "%d+%.bin$") then
+                table.insert(list, name)
+            end
+        end
+    end
+    table.sort(list)
+    return list
+end
+
+local function shellOk(r)
+    return r == 0 or r == true
+end
+
+function Gaveta:diskStatus()
+    local free = freeMB()
+    local files = fillFiles()
+    UIManager:show(InfoMessage:new{
+        text = _("Espaco livre: ") .. (free and (free .. " MB") or "?")
+            .. "\n" .. _("Arquivos de preenchimento: ") .. #files
+            .. "\n" .. _("Pasta: ") .. FILL_DIR,
+    })
+end
+
+function Gaveta:fillDisk()
+    UIManager:show(ConfirmBox:new{
+        text = _("Encher o disco com arquivos de ") .. CHUNK_MB .. _(" MB, deixando ")
+            .. RESERVE_MB .. _(" MB livres?\nPode levar alguns minutos."),
+        ok_text = _("Encher"),
+        ok_callback = function() self:doFillDisk() end,
+    })
+end
+
+function Gaveta:doFillDisk()
+    lfs.mkdir(FILL_DIR)
+    local progress
+    local function show(text)
+        if progress then UIManager:close(progress) end
+        progress = InfoMessage:new{ text = text, timeout = 0 }
+        UIManager:show(progress)
+        UIManager:forceRePaint()
+    end
+
+    local created, total_mb, n, err = 0, 0, 0, nil
+    for _guard = 1, 500 do
+        local free = freeMB()
+        if not free then err = _("nao consegui ler o espaco livre"); break end
+        local falta = free - RESERVE_MB
+        if falta <= 0 then break end
+        local size = math.min(falta, CHUNK_MB)
+        local path
+        repeat
+            n = n + 1
+            path = string.format("%s/%s%04d.bin", FILL_DIR, FILL_PREFIX, n)
+        until not lfs.attributes(path)
+        show(_("Preenchendo disco...\nLivre: ") .. free .. " MB\n"
+            .. _("Criando arquivo ") .. (created + 1) .. " (" .. size .. " MB)")
+        local r = os.execute(string.format(
+            "dd if=/dev/zero of='%s' bs=1048576 count=%d 2>/dev/null && sync", path, size))
+        if not shellOk(r) then
+            os.remove(path)
+            err = _("falha ao gravar (disco cheio?)")
+            break
+        end
+        created = created + 1
+        total_mb = total_mb + size
+    end
+    if progress then UIManager:close(progress) end
+
+    local text = _("Criados: ") .. created .. " (" .. total_mb .. " MB)\n"
+        .. _("Livre agora: ") .. tostring(freeMB() or "?") .. " MB"
+    if err then text = _("Erro: ") .. err .. "\n" .. text end
+    UIManager:show(InfoMessage:new{ text = text })
+end
+
+function Gaveta:freeOne()
+    local files = fillFiles()
+    if #files == 0 then
+        UIManager:show(InfoMessage:new{ text = _("Nenhum arquivo de preenchimento para apagar.") })
+        return
+    end
+    local name = files[#files]
+    local ok = os.remove(FILL_DIR .. "/" .. name)
+    local text
+    if ok then
+        text = _("Apagado: ") .. name .. "\n" .. _("Restam: ") .. (#files - 1)
+    else
+        text = _("Erro ao apagar ") .. name
+    end
+    UIManager:show(InfoMessage:new{
+        text = text .. "\n" .. _("Livre agora: ") .. tostring(freeMB() or "?") .. " MB",
+    })
+end
+
 ------------------------------------------------------------ menu
 
 function Gaveta:init()
@@ -318,8 +517,29 @@ function Gaveta:addToMainMenu(menu_items)
                 callback = function() self:syncAll() end,
             },
             {
+                text = _("Atualizar capas"),
+                callback = function() self:syncCovers() end,
+            },
+            {
                 text = _("Escolher itens..."),
                 callback = function() self:showList() end,
+            },
+            {
+                text = _("Disco (anti-OTA)"),
+                sub_item_table = {
+                    {
+                        text = _("Encher disco (deixa 100 MB livres)"),
+                        callback = function() self:fillDisk() end,
+                    },
+                    {
+                        text = _("Liberar 100 MB (apagar 1 arquivo)"),
+                        callback = function() self:freeOne() end,
+                    },
+                    {
+                        text = _("Estado do disco"),
+                        callback = function() self:diskStatus() end,
+                    },
+                },
             },
             {
                 text = _("Desligar Wi-Fi ao terminar"),

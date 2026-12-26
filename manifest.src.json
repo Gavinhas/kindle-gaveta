@@ -1,18 +1,18 @@
 {
   "items": [
     {
-      "name": "Encher disco",
-      "description": "Preenche o disco com arquivos de 100MB, deixando 100MB livres (bloqueia OTA).",
-      "path": "scripts/enche_disco.sh",
-      "dest": "/mnt/us/documents/enche_disco.sh",
-      "executable": true
+      "name": "Gaveta (main.lua)",
+      "description": "Atualiza o proprio plugin. Reinicie o KOReader depois.",
+      "path": "gaveta.koplugin/main.lua",
+      "dest": "/mnt/us/koreader/plugins/gaveta.koplugin/main.lua",
+      "restart": true
     },
     {
-      "name": "Liberar 100MB",
-      "description": "Apaga 1 arquivo de preenchimento da fill_disk.",
-      "path": "scripts/libera_100mb.sh",
-      "dest": "/mnt/us/documents/libera_100mb.sh",
-      "executable": true
+      "name": "Gaveta (_meta.lua)",
+      "description": "Metadados do plugin. Reinicie o KOReader depois.",
+      "path": "gaveta.koplugin/_meta.lua",
+      "dest": "/mnt/us/koreader/plugins/gaveta.koplugin/_meta.lua",
+      "restart": true
     }
   ]
 }
