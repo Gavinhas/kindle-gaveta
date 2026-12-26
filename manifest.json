@@ -1,0 +1,20 @@
+{
+  "items": [
+    {
+      "name": "Encher disco",
+      "description": "Preenche o disco com arquivos de 100MB, deixando 100MB livres (bloqueia OTA).",
+      "path": "scripts/enche_disco.sh",
+      "dest": "/mnt/us/documents/enche_disco.sh",
+      "executable": true,
+      "sha256": "a4461fe3f562546ac2ef0e216efbcdf000a3e543eafaca6b73b0790c1b91e464"
+    },
+    {
+      "name": "Liberar 100MB",
+      "description": "Apaga 1 arquivo de preenchimento da fill_disk.",
+      "path": "scripts/libera_100mb.sh",
+      "dest": "/mnt/us/documents/libera_100mb.sh",
+      "executable": true,
+      "sha256": "f9ba7e890af97341192997d609b2553aab3115316a8d934a0c08f8a07e44da23"
+    }
+  ]
+}
